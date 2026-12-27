@@ -1824,6 +1824,8 @@ def build_parser() -> argparse.ArgumentParser:
     mcp = sub.add_parser("mcp", help="expose local brain tools over stdio or HTTP")
     mcp.add_argument("--http", metavar="127.0.0.1:8766")
     one_app_help = {
+        "--background": "allow input without the mouse and without bringing the app to the front; "
+        "what cannot be done that way is refused",
         "--drive": "allow real mouse and keyboard input, in that app only",
         "--no-confirm": "run lines that would need a confirmation (never credentials or payments)",
     }
@@ -2293,16 +2295,28 @@ def cmd_mcp(args):
     if args.app and args.http:
         print("--app works over stdio only, without --http", file=sys.stderr)
         return 2
-    if (args.drive or args.no_confirm) and not args.app:
-        print("--drive and --no-confirm need --app", file=sys.stderr)
+    if (args.drive or args.background or args.no_confirm) and not args.app:
+        print("--background, --drive and --no-confirm need --app", file=sys.stderr)
         return 2
-    run(args.http, app=args.app, drive=args.drive, confirmations=not args.no_confirm)
+    if args.drive and args.background:
+        print("--background or --drive, not both", file=sys.stderr)
+        return 2
+    run(
+        args.http,
+        app=args.app,
+        drive=args.drive,
+        background=args.background,
+        confirmations=not args.no_confirm,
+    )
 
 
 def cmd_app(args) -> int:
     from .one_app import Moved, OneApp, load_picture, save_picture
 
-    session = OneApp(args.bundle_id, drive=args.drive, confirmations=not args.no_confirm)
+    if args.drive and args.background:
+        print("--background or --drive, not both", file=sys.stderr)
+        return 2
+    session = OneApp(args.bundle_id, drive=args.drive, background=args.background, confirmations=not args.no_confirm)
     shot = Path(args.shot) if args.shot else None
 
     async def look_and_act() -> int:
@@ -2313,7 +2327,7 @@ def cmd_app(args) -> int:
             try:
                 done = await session.act(args.lines)
                 print("\n".join(done))
-                if args.drive and not (len(done) == len(args.lines) and done[-1].endswith("(ok)")):
+                if (args.drive or args.background) and not (len(done) == len(args.lines) and done[-1].endswith("(ok)")):
                     code = 1
             except Moved as exc:
                 print(exc, file=sys.stderr)

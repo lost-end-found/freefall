@@ -11,6 +11,10 @@ model: the MCP client (or the shell) decides, this looks and acts.
   and keyboard, and each event is checked right before it is posted: a click,
   scroll or drag must land on the app (or on its open and save panel), a key
   goes out only while the app is in front.
+- With `--background` instead, the pointer is never touched and the app does
+  not come to the front: see `background.py`. A line it has no way for is
+  refused.
+- A marker on the screen shows where it looks or acts: see `marker.py`.
 - The safety gate, the lock for one acting agent and Esc twice work as in
   `freefall run --live`. Nobody can be asked here, so a line that needs a
   confirmation is refused.
@@ -29,9 +33,13 @@ from pathlib import Path
 from PIL import Image
 
 from .act.events import OSEvent
+from .act.executor import ExecResult
+from .act.mapping import Mapping
+from .background import AX, Background, ProcessKeys, Refused
 from .capture.backends import CaptureError, SCKBackend, _cgimage_to_pil, _wait
 from .capture.gate import encode_jpeg, fit_size
 from .commands import POINTER, Command, element_describe, parse_line
+from .marker import FLY_S, show
 from .types import DisplayGeometry, Frame
 
 # The panel's content is drawn by this process, in the app's own window.
@@ -59,6 +67,8 @@ class OneAppCapture(SCKBackend):
     def __init__(self, bundle_id: str):
         super().__init__()
         self.bundle_id = bundle_id
+        self.shows_cursor = True
+        self.app_name = bundle_id
 
     def find(self):
         """(shareable content, the running app). Read each time: the app may
@@ -67,6 +77,7 @@ class OneAppCapture(SCKBackend):
         app = next((a for a in content.applications() if a.bundleIdentifier() == self.bundle_id), None)
         if app is None:
             raise CaptureError(f"{self.bundle_id} is not running or has no window. Nothing was captured.")
+        self.app_name = str(app.applicationName())
         return content, app
 
     def pid(self) -> int:
@@ -100,6 +111,7 @@ class OneAppCapture(SCKBackend):
         cfg.setWidth_(w)
         cfg.setHeight_(h)
         cfg.setScalesToFit_(True)
+        cfg.setShowsCursor_(self.shows_cursor)
         image, error = _wait(
             lambda hnd: SCK.SCScreenshotManager.captureImageWithFilter_configuration_completionHandler_(only, cfg, hnd)
         )
@@ -217,6 +229,16 @@ def _window_owner(x: float, y: float, service: int) -> int | None:
     return None
 
 
+def marker_label(cmd: Command) -> str:
+    """What the marker says for a line. Typed text is never shown, nor a
+    single letter pressed, which may be part of a password."""
+    if cmd.verb == "press" and (len(cmd.args["keys"]) > 1 or len(cmd.args["keys"][0]) > 1):
+        return f"Press {'+'.join(cmd.args['keys'])}"
+    if cmd.verb == "click" and cmd.args.get("button") == "right":
+        return "Right-click"
+    return {"double": "Double-click", "press": "Press a key"}.get(cmd.verb, cmd.verb.capitalize())
+
+
 def save_picture(path: Path, frame: Frame) -> None:
     """The JPEG with the place of the windows in its comment, so a later
     `freefall app` run knows what the coordinates read from it mean."""
@@ -235,20 +257,65 @@ def load_picture(path: Path) -> Frame | None:
         return None
 
 
+def _point(cmd: Command, frame: Frame) -> tuple[float, float] | None:
+    """Where a line points, in global points; the start of a drag."""
+    a = cmd.args
+    x, y = a.get("x", a.get("x1")), a.get("y", a.get("y1"))
+    return None if x is None else Mapping.for_frame(frame).to_global(x, y)
+
+
+class BackgroundExecutor:
+    """`Background` behind the executor's interface."""
+
+    def __init__(self, pid: int, killswitch):
+        self.ax = AX(pid)
+        self.killswitch = killswitch
+        self.background = Background(self.ax, ProcessKeys(pid))
+
+    async def execute(self, cmd: Command, frame: Frame) -> ExecResult:
+        if cmd.verb == "wait":
+            until = time.monotonic() + cmd.args["ms"] / 1000
+            while time.monotonic() < until and not self.killswitch.stopped:
+                await asyncio.sleep(0.05)
+        elif not self.killswitch.stopped:
+            scale = frame.display.width_pt / frame.width
+            await asyncio.to_thread(self.background.run, cmd, _point(cmd, frame), scale)
+        return ExecResult(cmd)
+
+    def release_all(self) -> None:
+        self.background.held.clear()
+
+
 class OneApp:
-    def __init__(self, bundle_id: str, *, drive: bool = False, confirmations: bool = True):
+    def __init__(self, bundle_id: str, *, drive: bool = False, background: bool = False, confirmations: bool = True):
         self.bundle_id = bundle_id
         self.drive = drive
+        self.background = background
         self.confirmations = confirmations
         self.capture = OneAppCapture(bundle_id)
+        self.capture.shows_cursor = not background  # there it is only the person's own
         self.frame: Frame | None = None
         self.killswitch = None  # of the act that is running
+        self.acted = False  # since the last picture
 
     def _grab(self) -> Frame:
         from .capture.displays import list_displays
 
         self.frame = self.capture.frame(list_displays())
+        if not self.acted:
+            self._mark(self.frame)
+        self.acted = False
         return self.frame
+
+    def _mark(self, frame: Frame, cmd: Command | None = None) -> None:
+        """Shows the marker where the line points. Keys leave it where it is;
+        a look puts it on the middle of the windows."""
+        d = frame.display
+        at = _point(cmd, frame) if cmd else None
+        x, y = at or (d.x + d.width_pt / 2, d.y + d.height_pt / 2)
+        label = marker_label(cmd) if cmd else "Looking"
+        click = cmd is not None and cmd.verb in {"click", "double"}
+        show(x, y, f"{label} · {self.capture.app_name}", click=click, stay=cmd is not None and at is None)
 
     async def observe(self) -> Frame:
         return await asyncio.to_thread(self._grab)
@@ -270,8 +337,8 @@ class OneApp:
                 raise ValueError(f"not a command: {line!r}. Nothing was run.")
         if not commands:
             raise ValueError("no commands")
-        if not self.drive:
-            return [f"{c.raw} (not sent: start with --drive to allow input)" for c in commands]
+        if not (self.drive or self.background):
+            return [f"{c.raw} (not sent: start with --background or --drive to allow input)" for c in commands]
         from .safety.acting import acting
 
         if any(c.verb in POINTER for c in commands):
@@ -283,26 +350,22 @@ class OneApp:
             return await self._run(commands, frame)
 
     async def _run(self, commands: list[Command], frame: Frame) -> list[str]:
-        from .act.backend import live_backend
-        from .act.executor import Executor
-        from .act.focus import bring_to_front, make_front_app
         from .act.interrupt import UserInputMonitor
-        from .clock import SessionClock
         from .safety import KillSwitch, SafetyGate
 
-        front = make_front_app()
+        killswitch = KillSwitch()
         pid = await asyncio.to_thread(self.capture.pid)
-        if await asyncio.to_thread(bring_to_front, front, pid) is None:
-            now = front.app_name(front.front_pid() or 0) or "another app"
-            raise ValueError(f"{self.bundle_id} did not come to the front ({now} is there). Nothing was run.")
-        killswitch = self.killswitch = KillSwitch()
-        executor = Executor(
-            OneAppInput(live_backend(), pid, owner_at, front.front_pid), SessionClock(), killswitch, live=True
-        )
+        if self.background:
+            executor, took_over = BackgroundExecutor(pid, killswitch), None  # the person keeps working
+        else:
+            executor = await self._in_front(pid, killswitch)
+
+            def took_over(kind, *_):
+                killswitch.trigger(f"you took over ({kind})")
+
+        self.killswitch = killswitch
         gate = SafetyGate(live=True, confirmations=self.confirmations)
-        monitor = UserInputMonitor(
-            killswitch, on_user_input=lambda kind, *_: killswitch.trigger(f"you took over ({kind})")
-        ).start()
+        monitor = UserInputMonitor(killswitch, on_user_input=took_over).start()
         out = []
         try:
             if monitor.error:
@@ -321,9 +384,27 @@ class OneApp:
             monitor.stop()
             self.killswitch = None
 
+    async def _in_front(self, pid: int, killswitch):
+        from .act.backend import live_backend
+        from .act.executor import Executor
+        from .act.focus import bring_to_front, make_front_app
+        from .clock import SessionClock
+
+        front = make_front_app()
+        if await asyncio.to_thread(bring_to_front, front, pid) is None:
+            now = front.app_name(front.front_pid() or 0) or "another app"
+            raise ValueError(f"{self.bundle_id} did not come to the front ({now} is there). Nothing was run.")
+        return Executor(
+            OneAppInput(live_backend(), pid, owner_at, front.front_pid), SessionClock(), killswitch, live=True
+        )
+
     async def _line(self, cmd: Command, frame: Frame, gate, executor) -> str | None:
         """None when the line ran, else why it did not."""
-        targets = await asyncio.to_thread(self._targets, cmd, frame)
+        ax = getattr(executor, "ax", None)
+        try:
+            targets = await asyncio.to_thread(self._targets, cmd, frame, ax)
+        except Refused as exc:
+            return f"refused: {exc}"
         if cmd.verb == "type" and not targets and secure_input():
             return "refused: a password field may have the focus"
         under = " in ".join(element_describe(t) for t in targets if t["title"])
@@ -332,23 +413,28 @@ class OneApp:
         )
         if verdict.action == "deny":
             return f"refused: {verdict.reason}"
+        if cmd.verb not in {"hold", "release", "wait"}:
+            await asyncio.to_thread(self._mark, frame, cmd)
+            self.acted = True
+            await asyncio.sleep(FLY_S if _point(cmd, frame) else 0)
         try:
             return (await executor.execute(cmd, frame)).error
-        except OutsideApp as exc:
+        except (OutsideApp, Refused) as exc:
             return f"refused: {exc}"
 
-    def _targets(self, cmd: Command, frame: Frame) -> list[dict]:
+    def _targets(self, cmd: Command, frame: Frame, ax: AX | None = None) -> list[dict]:
         """What the line lands on, for the safety gate: the element under a
-        click (innermost first), or the one with keyboard focus for keys."""
+        click (innermost first), or the one with keyboard focus for keys.
+        With `ax`, in that app, whatever is in front of it."""
         import ApplicationServices as AS
 
         from .act.ax import _attr, _describe, element_chain
-        from .act.mapping import Mapping
 
         if cmd.verb in {"click", "double"}:
-            found = element_chain(*Mapping.for_frame(frame).to_global(cmd.args["x"], cmd.args["y"]))
+            at = _point(cmd, frame)
+            found = [_describe(AS, e) for e in ax.chain(*at)] if ax else element_chain(*at)
         elif cmd.verb in {"type", "press", "hold"}:
-            focus = _attr(AS, AS.AXUIElementCreateSystemWide(), "AXFocusedUIElement")
+            focus = _attr(AS, ax.app if ax else AS.AXUIElementCreateSystemWide(), "AXFocusedUIElement")
             found = [_describe(AS, focus)] if focus is not None else []
         else:
             found = []

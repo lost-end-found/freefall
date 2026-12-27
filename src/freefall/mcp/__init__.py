@@ -274,11 +274,12 @@ def build_one_app(session):
     return m
 
 
-def run(http, app=None, drive=False, confirmations=True):
+def run(http, app=None, drive=False, background=False, confirmations=True):
     if app:
         from ..one_app import OneApp
 
-        return build_one_app(OneApp(app, drive=drive, confirmations=confirmations)).run()
+        session = OneApp(app, drive=drive, background=background, confirmations=confirmations)
+        return build_one_app(session).run()
     if not http:
         return build().run()
     if ":" not in http:

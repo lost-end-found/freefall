@@ -93,6 +93,11 @@ def test_app_that_is_not_running_never_becomes_the_whole_screen(monkeypatch):
         asyncio.run(session.observe())
 
 
+@pytest.fixture(autouse=True)
+def no_marker(monkeypatch):
+    monkeypatch.setattr(OneApp, "_mark", lambda *a: None)
+
+
 @pytest.fixture
 def session(monkeypatch):
     monkeypatch.setattr(one_app.SCKBackend, "__init__", lambda self: None)
@@ -103,7 +108,9 @@ def session(monkeypatch):
 
 def test_without_drive_nothing_is_sent(session, monkeypatch):
     monkeypatch.setattr(session, "_run", lambda *a: pytest.fail("sent input"))
-    assert asyncio.run(session.act(["click 5 5"])) == ["click 5 5 (not sent: start with --drive to allow input)"]
+    assert asyncio.run(session.act(["click 5 5"])) == [
+        "click 5 5 (not sent: start with --background or --drive to allow input)"
+    ]
 
 
 @pytest.mark.parametrize("lines", [[], ["click 5 5", "hello there"], ["click 5 5\nclick 6 6"]])
