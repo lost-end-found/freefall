@@ -1823,7 +1823,22 @@ def build_parser() -> argparse.ArgumentParser:
     speech.set_defaults(func=cmd_speech_model)
     mcp = sub.add_parser("mcp", help="expose local brain tools over stdio or HTTP")
     mcp.add_argument("--http", metavar="127.0.0.1:8766")
+    one_app_help = {
+        "--drive": "allow real mouse and keyboard input, in that app only",
+        "--no-confirm": "run lines that would need a confirmation (never credentials or payments)",
+    }
+    mcp.add_argument("--app", metavar="BUNDLE_ID", help="see and control only this app, without Freefall.app")
+    for flag, text in one_app_help.items():
+        mcp.add_argument(flag, action="store_true", help=text + " (with --app)")
     mcp.set_defaults(func=cmd_mcp)
+
+    app = sub.add_parser("app", help="look at one app and run command lines in it, without Freefall.app")
+    app.add_argument("bundle_id", metavar="BUNDLE_ID")
+    app.add_argument("lines", nargs="*", metavar="LINE", help="e.g. 'click 200 120' 'press cmd+a'")
+    app.add_argument("--shot", metavar="FILE", help="save the last picture (JPEG)")
+    for flag, text in one_app_help.items():
+        app.add_argument(flag, action="store_true", help=text)
+    app.set_defaults(func=cmd_app)
     from .update import add_parser as add_update_parser
 
     add_update_parser(sub)  # freefall update check|download (design: src/freefall/update.py)
@@ -2271,7 +2286,38 @@ def cmd_speech_model(args):
 def cmd_mcp(args):
     from .mcp import run
 
-    run(args.http)
+    if args.app and args.http:
+        print("--app works over stdio only, without --http", file=sys.stderr)
+        return 2
+    if (args.drive or args.no_confirm) and not args.app:
+        print("--drive and --no-confirm need --app", file=sys.stderr)
+        return 2
+    run(args.http, app=args.app, drive=args.drive, confirmations=not args.no_confirm)
+
+
+def cmd_app(args) -> int:
+    from .one_app import OneApp
+
+    session = OneApp(args.bundle_id, drive=args.drive, confirmations=not args.no_confirm)
+
+    async def look_and_act() -> int:
+        frame = await session.observe()
+        failed = False
+        if args.lines:
+            done = await session.act(args.lines)
+            print("\n".join(done))
+            failed = args.drive and not (len(done) == len(args.lines) and done[-1].endswith("(ok)"))
+            frame = await session.observe()
+        if args.shot:
+            Path(args.shot).write_bytes(frame.jpeg)
+            print(f"{frame.width}x{frame.height} {args.shot}")
+        return 1 if failed else 0
+
+    try:
+        return asyncio.run(look_and_act())
+    except (RuntimeError, ValueError) as exc:
+        print(exc, file=sys.stderr)
+        return 1
 
 
 def main(argv: list[str] | None = None) -> int:

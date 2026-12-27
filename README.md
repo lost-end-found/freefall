@@ -425,6 +425,8 @@ Tools:
 | `freefall_stop` | Stop the planner and cancel pending commands |
 | `freefall_set_mode` | Switch between `dry-run`, `background`, `drive` and `guide` while idle |
 
+**One app only, without Freefall.app (macOS).** `freefall mcp --app com.example.MyApp` serves three tools (`freefall_observe`, `freefall_act`, `freefall_stop`) for that app alone. Pictures hold its windows and nothing else, no model or key is used, and Freefall.app and its settings are not involved. Input is off until you add `--drive`: then it uses the real pointer and keyboard, refuses a click or key that would reach another app, and stops when you touch the mouse or keyboard. Lines that need a confirmation are refused, unless you add `--no-confirm` (credentials and payments are always refused). The terminal or app that starts it needs Screen Recording and Accessibility. The same from a shell: `freefall app com.example.MyApp --shot now.jpg --drive 'click 200 120' 'press cmd+a'`.
+
 Run `freefall serve` with the app connected and the MCP server drives the app through the same brain. With no app connected, it captures the screen itself and runs in dry-run only.
 
 ## Use any model

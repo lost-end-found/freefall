@@ -235,7 +235,45 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
     return m
 
 
-def run(http):
+def build_one_app(session):
+    """The server for `freefall mcp --app`: it sees and controls one app, by
+    itself. Freefall.app, its session and its settings are not involved."""
+    m = FastMCP("freefall")
+
+    def picture(frame, *lines):
+        size = f"{frame.width}x{frame.height}, only {session.bundle_id}"
+        return [
+            TextContent(type="text", text="\n".join([*lines, size])),
+            ImageContent(type="image", data=frame.b64(), mimeType="image/jpeg"),
+        ]
+
+    @m.tool()
+    async def freefall_observe():
+        """A picture of the app's windows. Nothing else on the screen is in it."""
+        return picture(await session.observe())
+
+    @m.tool()
+    async def freefall_act(lines: list[str]):
+        """Run command lines in the app, in order, up to the first that fails, then return a new
+        picture. Coordinates are pixels of the last picture. Lines: click X Y [right], double X Y,
+        move X Y, drag X1 Y1 X2 Y2, scroll X Y DX DY, type "text", press cmd+a, hold shift,
+        release shift, wait MS."""
+        done = await session.act(lines)
+        return picture(await session.observe(), *done)
+
+    @m.tool()
+    async def freefall_stop() -> dict:
+        """Stop the lines that are running."""
+        return {"stopped": session.stop()}
+
+    return m
+
+
+def run(http, app=None, drive=False, confirmations=True):
+    if app:
+        from ..one_app import OneApp
+
+        return build_one_app(OneApp(app, drive=drive, confirmations=confirmations)).run()
     if not http:
         return build().run()
     if ":" not in http:

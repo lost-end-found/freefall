@@ -1,0 +1,144 @@
+"""One-app session (`freefall mcp --app`, `freefall app`): what it shows and what it refuses."""
+
+import asyncio
+
+import pytest
+from brain_host import as_brain_host
+
+from freefall import one_app
+from freefall.act.events import OSEvent
+from freefall.capture.backends import CaptureError
+from freefall.cli import main
+from freefall.one_app import OneApp, OneAppInput, OutsideApp, window_area
+from freefall.types import DisplayGeometry, Frame
+
+APP, OTHER = 10, 20
+CMD = 0x100000  # kCGEventFlagMaskCommand
+MAIN = DisplayGeometry(1, 0.0, 0.0, 1470.0, 956.0, 2.0)
+SIDE = DisplayGeometry(2, 1470.0, 0.0, 1920.0, 1080.0, 1.0)
+
+
+class Posted(list):
+    def post(self, e):
+        self.append(e.kind)
+
+
+def guarded(monkeypatch, owner=APP, front=APP):
+    monkeypatch.setattr(OneAppInput, "_leaving_flags", staticmethod(lambda: CMD))
+    out = Posted()
+    return OneAppInput(out, APP, lambda x, y: owner, lambda: front), out
+
+
+@pytest.mark.parametrize("kind", ["mouse_down", "mouse_drag", "scroll"])
+@pytest.mark.parametrize("owner", [OTHER, None])
+def test_pointer_events_outside_the_app_are_refused(monkeypatch, kind, owner):
+    guard, out = guarded(monkeypatch, owner=owner)
+    with pytest.raises(OutsideApp):
+        guard.post(OSEvent(kind, 5, 5))
+    assert out == []
+
+
+def test_keys_are_refused_when_another_app_is_in_front(monkeypatch):
+    guard, out = guarded(monkeypatch, front=OTHER)
+    for e in (OSEvent("key_down", key="a"), OSEvent("unicode", text="a")):
+        with pytest.raises(OutsideApp):
+            guard.post(e)
+    assert out == []
+
+
+@pytest.mark.parametrize("key", ["space", "tab"])
+def test_shortcuts_that_leave_the_app_are_refused(monkeypatch, key):
+    guard, out = guarded(monkeypatch)
+    with pytest.raises(OutsideApp):
+        guard.post(OSEvent("key_down", key=key, flags=CMD))
+    guard.post(OSEvent("key_down", key=key))
+    assert out == ["key_down"]
+
+
+def test_letting_go_is_never_refused(monkeypatch):
+    guard, out = guarded(monkeypatch, owner=OTHER, front=OTHER)
+    guard.post(OSEvent("mouse_up", 5, 5))
+    guard.post(OSEvent("key_up", key="shift"))
+    assert out == ["mouse_up", "key_up"]
+
+
+def test_area_covers_the_windows_on_the_display_of_the_largest():
+    display, area = window_area([(285, 229, 900, 552), (1100, 700, 200, 150)], [MAIN, SIDE])
+    assert display is MAIN
+    assert (area.x, area.y, area.width_pt, area.height_pt) == (285, 229, 1015, 621)
+    display, area = window_area([(1400, 100, 1000, 500)], [MAIN, SIDE])
+    assert display is SIDE
+    assert (area.x, area.width_pt) == (1470, 930)
+
+
+@pytest.mark.parametrize("rects", [[], [(0, 0, 0, 0)], [(-500, -500, 100, 100)]])
+def test_no_window_means_no_picture(rects):
+    with pytest.raises(CaptureError):
+        window_area(rects, [MAIN])
+
+
+def test_app_that_is_not_running_never_becomes_the_whole_screen(monkeypatch):
+    class Content:
+        def applications(self):
+            return []
+
+    monkeypatch.setattr(one_app.SCKBackend, "__init__", lambda self: None)
+    session = OneApp("com.example.gone", drive=True)
+    monkeypatch.setattr(session.capture, "_content", lambda: Content())
+    monkeypatch.setattr("freefall.capture.displays.list_displays", lambda: [MAIN])
+    with pytest.raises(CaptureError, match="Nothing was captured"):
+        asyncio.run(session.observe())
+
+
+@pytest.fixture
+def session(monkeypatch):
+    monkeypatch.setattr(one_app.SCKBackend, "__init__", lambda self: None)
+    s = OneApp("com.example.app")
+    s.frame = Frame(jpeg=b"", width=100, height=100, t=0.0, display=MAIN)
+    return s
+
+
+def test_without_drive_nothing_is_sent(session, monkeypatch):
+    monkeypatch.setattr(session, "_run", lambda *a: pytest.fail("sent input"))
+    assert asyncio.run(session.act(["click 5 5"])) == ["click 5 5 (not sent: start with --drive to allow input)"]
+
+
+@pytest.mark.parametrize("lines", [[], ["click 5 5", "hello there"], ["click 5 5\nclick 6 6"]])
+def test_a_bad_batch_runs_nothing(session, monkeypatch, lines):
+    session.drive = True
+    monkeypatch.setattr(session, "_run", lambda *a: pytest.fail("sent input"))
+    with pytest.raises(ValueError):
+        asyncio.run(session.act(lines))
+
+
+@pytest.mark.parametrize("args", [["--drive"], ["--no-confirm"], ["--app", "com.example.app", "--http", "127.0.0.1:1"]])
+def test_flags_that_do_not_go_together(args, capsys):
+    assert main(["mcp", *args]) == 2
+
+
+def test_mcp_offers_only_the_one_app_tools(session):
+    from freefall.mcp import build_one_app
+
+    names = {t.name for t in asyncio.run(build_one_app(session).list_tools())}
+    assert names == {"freefall_observe", "freefall_act", "freefall_stop"}
+
+
+class NoInput:
+    async def execute(self, *a):
+        pytest.fail("sent input")
+
+
+@pytest.mark.parametrize("confirmations", [True, False])
+def test_typing_a_password_is_refused(session, monkeypatch, confirmations):
+    from freefall.safety import SafetyGate
+
+    as_brain_host(monkeypatch, "macos")
+    gate = SafetyGate(live=True, confirmations=confirmations)
+    cmd = one_app.parse_line('type "hunter2"', width=100, height=100)
+    field = {"role": "AXTextField", "subrole": "AXSecureTextField", "title": ""}
+    monkeypatch.setattr(session, "_targets", lambda *a: [field])
+    assert "refused" in asyncio.run(session._line(cmd, session.frame, gate, NoInput()))
+    # The field cannot be read, but macOS protects the keyboard.
+    monkeypatch.setattr(session, "_targets", lambda *a: [])
+    monkeypatch.setattr(one_app, "secure_input", lambda: True)
+    assert "refused" in asyncio.run(session._line(cmd, session.frame, gate, NoInput()))
