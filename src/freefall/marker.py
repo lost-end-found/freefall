@@ -28,7 +28,9 @@ TAP_S = 0.45
 WIDTH, HEIGHT = 560.0, 180.0  # of its window; the tip is in the middle
 
 # The paw, pointing up with the tip of its toes at 0, 0: circles and ovals as
-# x, y of the middle, width, height. Drawn as one shape with one outline.
+# x, y of the middle, width, height. Drawn as one shape with one outline, at
+# SIZE of these numbers.
+SIZE = 0.66
 TOES = ((-12.5, 13, 11, 15), (-4.6, 7.5, 11, 15), (4.6, 7.5, 11, 15), (12.5, 13, 11, 15))
 PALM = ((0, 22, 29, 25), (0, 35, 20, 26))
 CUFF = ((-9, 47, 15, 14), (9, 47, 15, 14), (0, 49, 17, 16))
@@ -100,8 +102,8 @@ def draw(cx: float, cy: float, label: str, tap: float | None, room_right: bool, 
     def ovals(places):
         return [NSBezierPath.bezierPathWithOvalInRect_(NSMakeRect(x - w / 2, y - h / 2, w, h)) for x, y, w, h in places]
 
-    def sticker(paths, line: float) -> None:
-        for shade, width in ((NSColor.whiteColor(), 2 * line + 3), (ink, 2 * line)):
+    def sticker(paths, line: float, rim: float) -> None:
+        for shade, width in ((NSColor.whiteColor(), 2 * (line + rim)), (ink, 2 * line)):
             shade.setStroke()
             for path in paths:
                 path.setLineWidth_(width)
@@ -111,11 +113,11 @@ def draw(cx: float, cy: float, label: str, tap: float | None, room_right: bool, 
         # Short strokes that fly off the tip, on the side the paw does not cover.
         colour(0xF0B33C, 1 - tap**3).setStroke()
         for degrees in (150, 185, 220, 255, 290):
-            a, r = math.radians(degrees), 9 + 12 * ease(tap)
+            a, r = math.radians(degrees), 7 + 8 * ease(tap)
             stroke = NSBezierPath.bezierPath()
             stroke.moveToPoint_((cx + r * math.cos(a), cy + r * math.sin(a)))
-            stroke.lineToPoint_((cx + (r + 8) * math.cos(a), cy + (r + 8) * math.sin(a)))
-            stroke.setLineWidth_(4)
+            stroke.lineToPoint_((cx + (r + 6) * math.cos(a), cy + (r + 6) * math.sin(a)))
+            stroke.setLineWidth_(3)
             stroke.setLineCapStyle_(1)
             stroke.stroke()
 
@@ -123,11 +125,10 @@ def draw(cx: float, cy: float, label: str, tap: float | None, room_right: bool, 
     turn = NSAffineTransform.transform()
     turn.translateXBy_yBy_(cx, cy)
     turn.rotateByDegrees_(TILT)
-    if tap is not None:
-        turn.scaleBy_(1 - 0.16 * math.sin(math.pi * min(1.0, tap * 1.5)))
+    turn.scaleBy_(SIZE if tap is None else SIZE * (1 - 0.16 * math.sin(math.pi * min(1.0, tap * 1.5))))
     turn.concat()
     paw, cuff = ovals(PALM + TOES), ovals(CUFF)
-    sticker(paw + cuff, 2.2)
+    sticker(paw + cuff, 2.3, 1.5 / SIZE)
     fur.setFill()
     for path in paw:
         path.fill()
@@ -143,16 +144,16 @@ def draw(cx: float, cy: float, label: str, tap: float | None, room_right: bool, 
     NSGraphicsContext.restoreGraphicsState()
 
     text = NSAttributedString.alloc().initWithString_attributes_(
-        label, {NSFontAttributeName: NSFont.systemFontOfSize_weight_(12, 0.4), NSForegroundColorAttributeName: ink}
+        label, {NSFontAttributeName: NSFont.systemFontOfSize_weight_(11, 0.4), NSForegroundColorAttributeName: ink}
     )
-    w, h = text.size().width + 20, text.size().height + 8
-    left = cx + 46 if room_right else cx - w - 12
-    top = cy + 20 if room_below else cy - h - 12
+    w, h = text.size().width + 16, text.size().height + 6
+    left = cx + 32 if room_right else cx - w - 10
+    top = cy + 14 if room_below else cy - h - 10
     pill = NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(NSMakeRect(left, top, w, h), h / 2, h / 2)
-    sticker([pill], 1.6)
+    sticker([pill], 1.6, 1.5)
     gold.setFill()
     pill.fill()
-    text.drawAtPoint_((left + 10, top + 4))
+    text.drawAtPoint_((left + 8, top + 3))
 
 
 def main() -> None:
