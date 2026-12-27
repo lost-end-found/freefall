@@ -1,4 +1,4 @@
-"""The marker: a small pointer with a label that shows where `freefall app` is
+"""The marker: a small paw with a label that shows where `freefall app` is
 looking or acting, so a person at the Mac can follow it.
 
 `freefall app` runs once per step, so the marker is a process of its own that
@@ -12,6 +12,7 @@ macOS only.
 from __future__ import annotations
 
 import json
+import math
 import os
 import socket
 import subprocess
@@ -23,7 +24,17 @@ IDLE_S = 12.0
 FLY_S = 0.25
 START_S = 1.5
 SOCKET = Path.home() / ".freefall" / "marker.sock"
-WIDTH, HEIGHT = 520.0, 120.0  # of its window; the tip is in the middle
+TAP_S = 0.45
+WIDTH, HEIGHT = 560.0, 180.0  # of its window; the tip is in the middle
+
+# The paw, pointing up with the tip of its toes at 0, 0: circles and ovals as
+# x, y of the middle, width, height. Drawn as one shape with one outline.
+TOES = ((-12.5, 13, 11, 15), (-4.6, 7.5, 11, 15), (4.6, 7.5, 11, 15), (12.5, 13, 11, 15))
+PALM = ((0, 22, 29, 25), (0, 35, 20, 26))
+CUFF = ((-9, 47, 15, 14), (9, 47, 15, 14), (0, 49, 17, 16))
+PADS = ((-12.2, 12.5, 4.6, 6.4), (-4.5, 7.5, 4.8, 6.8), (4.5, 7.5, 4.8, 6.8), (12.2, 12.5, 4.6, 6.4))
+PALM_PAD = ((-4.2, 25.2, 8.4, 8), (4.2, 25.2, 8.4, 8), (0, 21.6, 10, 9))
+TILT = -34.0  # degrees: it reaches in from the lower right
 
 
 def _send(message: dict) -> bool:
@@ -64,17 +75,93 @@ def ease(t: float) -> float:
     return 1 - (1 - min(1.0, max(0.0, t))) ** 3
 
 
+def draw(cx: float, cy: float, label: str, tap: float | None, room_right: bool, room_below: bool) -> None:
+    """The paw with its tip at cx, cy (y down), and the label beside it. `tap`
+    is how far a click has got, 0 to 1."""
+    from AppKit import (
+        NSAffineTransform,
+        NSBezierPath,
+        NSColor,
+        NSFont,
+        NSFontAttributeName,
+        NSForegroundColorAttributeName,
+        NSGraphicsContext,
+        NSMakeRect,
+    )
+    from Foundation import NSAttributedString
+
+    def colour(rgb: int, alpha: float = 1.0):
+        return NSColor.colorWithSRGBRed_green_blue_alpha_(
+            (rgb >> 16) / 255, (rgb >> 8 & 255) / 255, (rgb & 255) / 255, alpha
+        )
+
+    ink, fur, fluff, pink, gold = (colour(c) for c in (0x231A17, 0xFFE8C9, 0xFFF4E3, 0xF2928C, 0xF0B33C))
+
+    def ovals(places):
+        return [NSBezierPath.bezierPathWithOvalInRect_(NSMakeRect(x - w / 2, y - h / 2, w, h)) for x, y, w, h in places]
+
+    def sticker(paths, line: float) -> None:
+        for shade, width in ((NSColor.whiteColor(), 2 * line + 3), (ink, 2 * line)):
+            shade.setStroke()
+            for path in paths:
+                path.setLineWidth_(width)
+                path.stroke()
+
+    if tap is not None and tap < 1:
+        # Short strokes that fly off the tip, on the side the paw does not cover.
+        colour(0xF0B33C, 1 - tap**3).setStroke()
+        for degrees in (150, 185, 220, 255, 290):
+            a, r = math.radians(degrees), 9 + 12 * ease(tap)
+            stroke = NSBezierPath.bezierPath()
+            stroke.moveToPoint_((cx + r * math.cos(a), cy + r * math.sin(a)))
+            stroke.lineToPoint_((cx + (r + 8) * math.cos(a), cy + (r + 8) * math.sin(a)))
+            stroke.setLineWidth_(4)
+            stroke.setLineCapStyle_(1)
+            stroke.stroke()
+
+    NSGraphicsContext.saveGraphicsState()
+    turn = NSAffineTransform.transform()
+    turn.translateXBy_yBy_(cx, cy)
+    turn.rotateByDegrees_(TILT)
+    if tap is not None:
+        turn.scaleBy_(1 - 0.16 * math.sin(math.pi * min(1.0, tap * 1.5)))
+    turn.concat()
+    paw, cuff = ovals(PALM + TOES), ovals(CUFF)
+    sticker(paw + cuff, 2.2)
+    fur.setFill()
+    for path in paw:
+        path.fill()
+    pink.setFill()
+    for path in ovals(PADS + PALM_PAD):
+        path.fill()
+    ink.setStroke()  # again, over the arm it covers
+    for path in cuff:
+        path.stroke()
+    fluff.setFill()
+    for path in cuff:
+        path.fill()
+    NSGraphicsContext.restoreGraphicsState()
+
+    text = NSAttributedString.alloc().initWithString_attributes_(
+        label, {NSFontAttributeName: NSFont.systemFontOfSize_weight_(12, 0.4), NSForegroundColorAttributeName: ink}
+    )
+    w, h = text.size().width + 20, text.size().height + 8
+    left = cx + 46 if room_right else cx - w - 12
+    top = cy + 20 if room_below else cy - h - 12
+    pill = NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(NSMakeRect(left, top, w, h), h / 2, h / 2)
+    sticker([pill], 1.6)
+    gold.setFill()
+    pill.fill()
+    text.drawAtPoint_((left + 10, top + 4))
+
+
 def main() -> None:
     from AppKit import (
         NSApplication,
         NSApplicationActivationPolicyAccessory,
         NSBackingStoreBuffered,
-        NSBezierPath,
         NSColor,
         NSEvent,
-        NSFont,
-        NSFontAttributeName,
-        NSForegroundColorAttributeName,
         NSMakeRect,
         NSPanel,
         NSScreen,
@@ -87,7 +174,7 @@ def main() -> None:
         NSWindowStyleMaskNonactivatingPanel,
         NSWorkspace,
     )
-    from Foundation import NSAttributedString, NSObject, NSTimer
+    from Foundation import NSObject, NSTimer
 
     # One marker at a time: whoever holds the socket answers here.
     if _send({"ping": True}):
@@ -95,7 +182,6 @@ def main() -> None:
     inbox = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
     inbox.setblocking(False)
 
-    orange = NSColor.colorWithSRGBRed_green_blue_alpha_(1.0, 0.384, 0.2, 1.0)
     state = {"label": "", "at": None, "from": None, "to": None, "t0": 0.0, "ring": None}
     state.update(seen=time.monotonic(), room_right=True, room_below=True, click=False)
 
@@ -104,40 +190,8 @@ def main() -> None:
             return True
 
         def drawRect_(self, _rect):
-            cx, cy = WIDTH / 2, HEIGHT / 2
-            if state["ring"] is not None:
-                t = min(1.0, (time.monotonic() - state["ring"]) / 0.45)
-                r = 6 + 20 * ease(t)
-                ring = NSBezierPath.bezierPathWithOvalInRect_(NSMakeRect(cx - r, cy - r, 2 * r, 2 * r))
-                ring.setLineWidth_(3)
-                orange.colorWithAlphaComponent_(1 - t).setStroke()
-                ring.stroke()
-            arrow = NSBezierPath.bezierPath()
-            for i, (dx, dy) in enumerate(
-                ((0, 0), (0, 21), (5.5, 16), (9.5, 24.5), (13.5, 22.5), (9.5, 14.5), (16, 14))
-            ):
-                (arrow.moveToPoint_ if i == 0 else arrow.lineToPoint_)((cx + dx, cy + dy))
-            arrow.closePath()
-            arrow.setLineJoinStyle_(1)
-            arrow.setLineWidth_(3)
-            NSColor.whiteColor().setStroke()
-            arrow.stroke()
-            orange.setFill()
-            arrow.fill()
-            text = NSAttributedString.alloc().initWithString_attributes_(
-                state["label"],
-                {
-                    NSFontAttributeName: NSFont.systemFontOfSize_weight_(12, 0.3),
-                    NSForegroundColorAttributeName: NSColor.whiteColor(),
-                },
-            )
-            w, h = text.size().width + 18, text.size().height + 8
-            left = cx + 18 if state["room_right"] else cx - w - 8
-            top = cy + 18 if state["room_below"] else cy - h - 8
-            pill = NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(NSMakeRect(left, top, w, h), h / 2, h / 2)
-            orange.setFill()
-            pill.fill()
-            text.drawAtPoint_((left + 9, top + 4))
+            tap = None if state["ring"] is None else (time.monotonic() - state["ring"]) / TAP_S
+            draw(WIDTH / 2, HEIGHT / 2, state["label"], tap, state["room_right"], state["room_below"])
 
     app = NSApplication.sharedApplication()
     app.setActivationPolicy_(NSApplicationActivationPolicyAccessory)
@@ -209,7 +263,7 @@ def main() -> None:
                 view.setNeedsDisplay_(True)
             elif state["ring"] is not None:
                 view.setNeedsDisplay_(True)
-                if now - state["ring"] > 0.5:
+                if now - state["ring"] > TAP_S:
                     state["ring"] = None
             quiet = now - state["seen"]
             if quiet > IDLE_S:
