@@ -21,13 +21,17 @@ macOS only.
 from __future__ import annotations
 
 import asyncio
+import json
 import time
-from dataclasses import replace
+from dataclasses import asdict, replace
+from pathlib import Path
+
+from PIL import Image
 
 from .act.events import OSEvent
 from .capture.backends import CaptureError, SCKBackend, _cgimage_to_pil, _wait
 from .capture.gate import encode_jpeg, fit_size
-from .commands import Command, element_describe, parse_line
+from .commands import POINTER, Command, element_describe, parse_line
 from .types import DisplayGeometry, Frame
 
 # The panel's content is drawn by this process, in the app's own window.
@@ -41,6 +45,10 @@ SETTLE_S = 0.4  # after the last line, before the picture that shows its result
 
 class OutsideApp(Exception):
     """The event would have reached something other than the app."""
+
+
+class Moved(ValueError):
+    """The picture no longer shows where things are."""
 
 
 class OneAppCapture(SCKBackend):
@@ -64,6 +72,14 @@ class OneAppCapture(SCKBackend):
     def pid(self) -> int:
         return int(self.find()[1].processID())
 
+    def windows(self) -> list[list[float]]:
+        """Where the app's windows are now, front to back."""
+        return self._windows(*self.find())
+
+    @staticmethod
+    def _windows(content, app) -> list[list[float]]:
+        return [_rect(w.frame()) for w in content.windows() if w.owningApplication() == app]
+
     def frame(self, displays: list[DisplayGeometry], max_edge: int = MAX_EDGE) -> Frame:
         """The area around the app's windows, on the display with its largest
         one. The area is set here and not left to ScreenCaptureKit, which crops
@@ -72,8 +88,8 @@ class OneAppCapture(SCKBackend):
         import ScreenCaptureKit as SCK
 
         content, app = self.find()
-        rects = [_rect(w.frame()) for w in content.windows() if w.owningApplication() == app]
-        display, area = window_area(rects, displays)
+        windows = self._windows(content, app)
+        display, area = window_area(windows, displays)
         shown = next((d for d in content.displays() if int(d.displayID()) == display.display_id), None)
         if shown is None:
             raise CaptureError(f"display {display.display_id} not shareable")
@@ -90,16 +106,21 @@ class OneAppCapture(SCKBackend):
         if image is None:
             raise CaptureError(f"capture failed: {error}")
         img = _cgimage_to_pil(image)
-        return Frame(jpeg=encode_jpeg(img, 80), width=img.width, height=img.height, t=time.monotonic(), display=area)
+        return Frame(
+            jpeg=encode_jpeg(img, 80),
+            width=img.width,
+            height=img.height,
+            t=time.monotonic(),
+            display=area,
+            meta={"windows": windows},
+        )
 
 
-def _rect(r) -> tuple[float, float, float, float]:
-    return r.origin.x, r.origin.y, r.size.width, r.size.height
+def _rect(r) -> list[float]:
+    return [r.origin.x, r.origin.y, r.size.width, r.size.height]
 
 
-def window_area(
-    rects: list[tuple[float, float, float, float]], displays: list[DisplayGeometry]
-) -> tuple[DisplayGeometry, DisplayGeometry]:
+def window_area(rects: list[list[float]], displays: list[DisplayGeometry]) -> tuple[DisplayGeometry, DisplayGeometry]:
     """(the display with the largest window, the part of it all windows cover)."""
     rects = [r for r in rects if r[2] > 0 and r[3] > 0]
     if not rects or not displays:
@@ -196,6 +217,24 @@ def _window_owner(x: float, y: float, service: int) -> int | None:
     return None
 
 
+def save_picture(path: Path, frame: Frame) -> None:
+    """The JPEG with the place of the windows in its comment, so a later
+    `freefall app` run knows what the coordinates read from it mean."""
+    note = json.dumps({"area": asdict(frame.display), "windows": frame.meta["windows"]}).encode()
+    path.write_bytes(frame.jpeg[:2] + b"\xff\xfe" + (len(note) + 2).to_bytes(2, "big") + note + frame.jpeg[2:])
+
+
+def load_picture(path: Path) -> Frame | None:
+    """The picture `save_picture` wrote, None for any other file."""
+    try:
+        with Image.open(path) as img:
+            note = json.loads(img.info["comment"])
+            area, meta = DisplayGeometry(**note["area"]), {"windows": note["windows"]}
+            return Frame(jpeg=b"", width=img.width, height=img.height, t=0.0, display=area, meta=meta)
+    except (OSError, KeyError, TypeError, ValueError):
+        return None
+
+
 class OneApp:
     def __init__(self, bundle_id: str, *, drive: bool = False, confirmations: bool = True):
         self.bundle_id = bundle_id
@@ -235,6 +274,11 @@ class OneApp:
             return [f"{c.raw} (not sent: start with --drive to allow input)" for c in commands]
         from .safety.acting import acting
 
+        if any(c.verb in POINTER for c in commands):
+            if await asyncio.to_thread(self.capture.windows) != frame.meta["windows"]:
+                raise Moved(
+                    "The app's windows moved, opened or closed since that picture. Nothing was run. Look again."
+                )
         with acting():
             return await self._run(commands, frame)
 

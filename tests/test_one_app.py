@@ -1,15 +1,18 @@
 """One-app session (`freefall mcp --app`, `freefall app`): what it shows and what it refuses."""
 
 import asyncio
+import contextlib
 
 import pytest
 from brain_host import as_brain_host
+from PIL import Image
 
 from freefall import one_app
 from freefall.act.events import OSEvent
 from freefall.capture.backends import CaptureError
+from freefall.capture.gate import encode_jpeg
 from freefall.cli import main
-from freefall.one_app import OneApp, OneAppInput, OutsideApp, window_area
+from freefall.one_app import Moved, OneApp, OneAppInput, OutsideApp, load_picture, save_picture, window_area
 from freefall.types import DisplayGeometry, Frame
 
 APP, OTHER = 10, 20
@@ -142,3 +145,32 @@ def test_typing_a_password_is_refused(session, monkeypatch, confirmations):
     monkeypatch.setattr(session, "_targets", lambda *a: [])
     monkeypatch.setattr(one_app, "secure_input", lambda: True)
     assert "refused" in asyncio.run(session._line(cmd, session.frame, gate, NoInput()))
+
+
+def test_clicks_from_an_old_picture_are_refused_and_keys_are_not(session, monkeypatch):
+    async def ran(commands, frame):
+        return [c.raw for c in commands]
+
+    session.drive = True
+    monkeypatch.setattr(session, "_run", ran)
+    monkeypatch.setattr("freefall.safety.acting.acting", contextlib.nullcontext)
+    small, large = [10, 10, 20, 20], [0, 0, 100, 100]
+    session.frame.meta["windows"] = [small, large]
+    monkeypatch.setattr(session.capture, "windows", lambda: [small, large])
+    assert asyncio.run(session.act(["click 5 5"])) == ["click 5 5"]
+    # The small one moved in front of the large one: the area is the same.
+    monkeypatch.setattr(session.capture, "windows", lambda: [[30, 10, 20, 20], large])
+    with pytest.raises(Moved):
+        asyncio.run(session.act(["press cmd+a", "click 5 5"]))
+    assert asyncio.run(session.act(["press cmd+a"])) == ["press cmd+a"]
+
+
+def test_a_saved_picture_remembers_its_area(tmp_path):
+    image = Image.new("RGB", (64, 32))
+    frame = Frame(encode_jpeg(image), 64, 32, 1.0, display=SIDE, meta={"windows": [[1.5, 2, 3, 4]]})
+    save_picture(tmp_path / "a.jpg", frame)
+    back = load_picture(tmp_path / "a.jpg")
+    assert (back.width, back.height, back.display, back.meta) == (64, 32, SIDE, frame.meta)
+    image.save(tmp_path / "other.jpg")
+    assert load_picture(tmp_path / "other.jpg") is None
+    assert load_picture(tmp_path / "none.jpg") is None

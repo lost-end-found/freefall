@@ -1835,7 +1835,11 @@ def build_parser() -> argparse.ArgumentParser:
     app = sub.add_parser("app", help="look at one app and run command lines in it, without Freefall.app")
     app.add_argument("bundle_id", metavar="BUNDLE_ID")
     app.add_argument("lines", nargs="*", metavar="LINE", help="e.g. 'click 200 120' 'press cmd+a'")
-    app.add_argument("--shot", metavar="FILE", help="save the last picture (JPEG)")
+    app.add_argument(
+        "--shot",
+        metavar="FILE",
+        help="the picture the coordinates were read from, if it exists; the new one replaces it (JPEG)",
+    )
     for flag, text in one_app_help.items():
         app.add_argument(flag, action="store_true", help=text)
     app.set_defaults(func=cmd_app)
@@ -2296,22 +2300,29 @@ def cmd_mcp(args):
 
 
 def cmd_app(args) -> int:
-    from .one_app import OneApp
+    from .one_app import Moved, OneApp, load_picture, save_picture
 
     session = OneApp(args.bundle_id, drive=args.drive, confirmations=not args.no_confirm)
+    shot = Path(args.shot) if args.shot else None
 
     async def look_and_act() -> int:
-        frame = await session.observe()
-        failed = False
+        code = 0
         if args.lines:
-            done = await session.act(args.lines)
-            print("\n".join(done))
-            failed = args.drive and not (len(done) == len(args.lines) and done[-1].endswith("(ok)"))
-            frame = await session.observe()
-        if args.shot:
-            Path(args.shot).write_bytes(frame.jpeg)
-            print(f"{frame.width}x{frame.height} {args.shot}")
-        return 1 if failed else 0
+            # The coordinates were read from the picture in FILE, if it is there.
+            session.frame = load_picture(shot) if shot else None
+            try:
+                done = await session.act(args.lines)
+                print("\n".join(done))
+                if args.drive and not (len(done) == len(args.lines) and done[-1].endswith("(ok)")):
+                    code = 1
+            except Moved as exc:
+                print(exc, file=sys.stderr)
+                code = 1
+        frame = await session.observe()
+        if shot:
+            save_picture(shot, frame)
+            print(f"{frame.width}x{frame.height} {shot}")
+        return code
 
     try:
         return asyncio.run(look_and_act())

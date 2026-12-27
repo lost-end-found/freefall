@@ -238,6 +238,8 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
 def build_one_app(session):
     """The server for `freefall mcp --app`: it sees and controls one app, by
     itself. Freefall.app, its session and its settings are not involved."""
+    from ..one_app import Moved
+
     m = FastMCP("freefall")
 
     def picture(frame, *lines):
@@ -258,7 +260,10 @@ def build_one_app(session):
         picture. Coordinates are pixels of the last picture. Lines: click X Y [right], double X Y,
         move X Y, drag X1 Y1 X2 Y2, scroll X Y DX DY, type "text", press cmd+a, hold shift,
         release shift, wait MS."""
-        done = await session.act(lines)
+        try:
+            done = await session.act(lines)
+        except Moved as exc:
+            done = [str(exc)]
         return picture(await session.observe(), *done)
 
     @m.tool()
