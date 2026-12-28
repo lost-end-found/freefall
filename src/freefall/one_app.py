@@ -33,7 +33,7 @@ from pathlib import Path
 from PIL import Image
 
 from .act.events import OSEvent
-from .act.executor import ExecResult
+from .act.executor import Executor, ExecResult
 from .act.mapping import Mapping
 from .background import AX, Background, ProcessKeys, Refused
 from .capture.backends import CaptureError, SCKBackend, _cgimage_to_pil, _wait
@@ -48,6 +48,7 @@ PANEL_SERVICE = "com.apple.appkit.xpc.openAndSavePanelService"
 # switcher, the input menu) while it still counts as the app in front.
 LEAVES_APP_KEYS = {"space", "tab"}
 MAX_EDGE = 1280
+DRAG_STEPS, DRAG_STEP_MS = 25, 16  # 0.4 s, so a person can follow it
 SETTLE_S = 0.4  # after the last line, before the picture that shows its result
 
 
@@ -182,6 +183,24 @@ class OneAppInput:
         import Quartz as Q
 
         return Q.kCGEventFlagMaskCommand | Q.kCGEventFlagMaskControl | Q.kCGEventFlagMaskAlternate
+
+
+def slow_drag(events: list[OSEvent]) -> list[OSEvent]:
+    """The planned drag (move, down, a pause, its steps, up) in more and
+    slower steps."""
+    start, step, end = events[1], events[3], events[-1]
+    slow = []
+    for i in range(1, DRAG_STEPS + 1):
+        x, y = (a + (b - a) * i / DRAG_STEPS for a, b in ((start.x, end.x), (start.y, end.y)))
+        slow += [replace(step, x=x, y=y), OSEvent("sleep", ms=DRAG_STEP_MS)]
+    return events[:3] + slow + [end]
+
+
+class OneAppExecutor(Executor):
+    async def _post_events(self, res: ExecResult) -> None:
+        if res.command.verb == "drag":
+            res.events = slow_drag(res.events)
+        await super()._post_events(res)
 
 
 def owner_at(x: float, y: float) -> int | None:
@@ -388,7 +407,6 @@ class OneApp:
 
     async def _in_front(self, pid: int, killswitch):
         from .act.backend import live_backend
-        from .act.executor import Executor
         from .act.focus import bring_to_front, make_front_app
         from .clock import SessionClock
 
@@ -396,7 +414,7 @@ class OneApp:
         if await asyncio.to_thread(bring_to_front, front, pid) is None:
             now = front.app_name(front.front_pid() or 0) or "another app"
             raise ValueError(f"{self.bundle_id} did not come to the front ({now} is there). Nothing was run.")
-        return Executor(
+        return OneAppExecutor(
             OneAppInput(live_backend(), pid, owner_at, front.front_pid), SessionClock(), killswitch, live=True
         )
 

@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+from types import SimpleNamespace
 
 import pytest
 from brain_host import as_brain_host
@@ -12,7 +13,19 @@ from freefall.act.events import OSEvent
 from freefall.capture.backends import CaptureError
 from freefall.capture.gate import encode_jpeg
 from freefall.cli import main
-from freefall.one_app import Moved, OneApp, OneAppInput, OutsideApp, load_picture, save_picture, window_area
+from freefall.clock import SessionClock
+from freefall.commands import parse_line
+from freefall.one_app import (
+    Moved,
+    OneApp,
+    OneAppExecutor,
+    OneAppInput,
+    OutsideApp,
+    load_picture,
+    save_picture,
+    window_area,
+)
+from freefall.safety import KillSwitch
 from freefall.types import DisplayGeometry, Frame
 
 APP, OTHER = 10, 20
@@ -51,6 +64,22 @@ def test_the_marker_follows_a_drag_that_was_sent(monkeypatch):
     with pytest.raises(OutsideApp):
         outside.post(OSEvent("mouse_drag", 4, 5))
     assert seen == [(2, 3)]
+
+
+def test_a_drag_is_slow_enough_to_follow():
+    clock, stop, sent = SessionClock(), KillSwitch(), []
+    backend = SimpleNamespace(post=sent.append)
+    drag = parse_line("drag 10 20 110 70", width=1470, height=956)
+    frame = Frame(jpeg=b"", width=1470, height=956, t=0.0, display=MAIN)
+    res = asyncio.run(OneAppExecutor(backend, clock, stop, live=True).execute(drag, frame))
+    assert res.error is None
+    assert [e.kind for e in sent] == ["mouse_move", "mouse_down"] + ["mouse_drag"] * one_app.DRAG_STEPS + ["mouse_up"]
+    assert [(e.x, e.y) for e in (sent[1], sent[-2], sent[-1])] == [
+        (10.5, 20.5),  # the middle of the pixel
+        (110.5, 70.5),
+        (110.5, 70.5),
+    ]
+    assert 300 <= sum(e.ms for e in res.events) <= 600
 
 
 def test_keys_are_refused_when_another_app_is_in_front(monkeypatch):
