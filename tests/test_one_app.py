@@ -41,6 +41,18 @@ def test_pointer_events_outside_the_app_are_refused(monkeypatch, kind, owner):
     assert out == []
 
 
+def test_the_marker_follows_a_drag_that_was_sent(monkeypatch):
+    seen = []
+    monkeypatch.setattr(one_app, "follow", lambda x, y: seen.append((x, y)))
+    guard, _ = guarded(monkeypatch)
+    for e in (OSEvent("mouse_down", 1, 1), OSEvent("mouse_drag", 2, 3), OSEvent("mouse_up", 2, 3)):
+        guard.post(e)
+    outside, _ = guarded(monkeypatch, owner=OTHER)
+    with pytest.raises(OutsideApp):
+        outside.post(OSEvent("mouse_drag", 4, 5))
+    assert seen == [(2, 3)]
+
+
 def test_keys_are_refused_when_another_app_is_in_front(monkeypatch):
     guard, out = guarded(monkeypatch, front=OTHER)
     for e in (OSEvent("key_down", key="a"), OSEvent("unicode", text="a")):

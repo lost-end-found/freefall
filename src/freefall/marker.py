@@ -73,6 +73,12 @@ def show(x: float, y: float, label: str, *, click: bool = False, stay: bool = Fa
             return
 
 
+def follow(x: float, y: float) -> None:
+    """Puts the marker, when there is one, right at a point: the pointer is on
+    its way there in small steps. The label stays. Never raises."""
+    _send({"x": x, "y": y, "follow": True})
+
+
 def ease(t: float) -> float:
     return 1 - (1 - min(1.0, max(0.0, t))) ** 3
 
@@ -234,6 +240,10 @@ def main() -> None:
                 return
             state["seen"] = now
             if "x" not in m:
+                continue
+            if "follow" in m:
+                if state["at"] is not None:
+                    state["at"] = state["from"] = state["to"] = (m["x"], m["y"])
                 continue
             if m["stay"] and state["at"] is not None:
                 m["x"], m["y"] = state["to"] or state["at"]

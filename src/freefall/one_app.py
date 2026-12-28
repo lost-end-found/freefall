@@ -39,7 +39,7 @@ from .background import AX, Background, ProcessKeys, Refused
 from .capture.backends import CaptureError, SCKBackend, _cgimage_to_pil, _wait
 from .capture.gate import encode_jpeg, fit_size
 from .commands import POINTER, Command, element_describe, parse_line
-from .marker import FLY_S, show
+from .marker import FLY_S, follow, show
 from .types import DisplayGeometry, Frame
 
 # The panel's content is drawn by this process, in the app's own window.
@@ -174,6 +174,8 @@ class OneAppInput:
                 raise OutsideApp("that shortcut belongs to macOS, not to the app")
         # mouse_up and key_up always go out: they only let go.
         self.backend.post(e)
+        if e.kind == "mouse_drag":
+            follow(e.x, e.y)
 
     @staticmethod
     def _leaving_flags() -> int:
